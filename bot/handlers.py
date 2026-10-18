@@ -3,7 +3,7 @@ from FunPayAPI import enums
 
 from .guard import get_local_code
 from .mail import get_steam_guard_code
-from .state import is_paused, mark_help_offered, record
+from .state import is_help_offered, is_paused, mark_help_offered, record
 from .telegram import (
     notify_buyer_message,
     notify_code_sent,
@@ -111,7 +111,24 @@ def is_foreign_chat(acc, chat_id) -> bool:
     return False
 
 
+def _is_buyer(acc, username: str) -> bool:
+    try:
+        return _buyer_has_valid_order(acc, username)
+    except Exception:
+        logger.exception(
+            "Не удалось проверить заказы покупателя %s.",
+            username,
+        )
+        return False
+
+
 def _offer_help(acc, msg) -> None:
+    if is_help_offered(msg.chat_id):
+        return
+
+    if not _is_buyer(acc, msg.author):
+        return
+
     if not mark_help_offered(msg.chat_id):
         return
 
@@ -125,7 +142,6 @@ def _offer_help(acc, msg) -> None:
 
 def _send_help(acc, msg) -> None:
     chat_id = msg.chat_id
-    mark_help_offered(chat_id)
 
     if _is_rate_limited(chat_id, _last_help_time, HELP_COOLDOWN_SECONDS):
         logger.info(
@@ -135,6 +151,16 @@ def _send_help(acc, msg) -> None:
             HELP_COOLDOWN_SECONDS,
         )
         return
+
+    if not _is_buyer(acc, msg.author):
+        logger.info(
+            "%s от %s без оплаченного или закрытого заказа, игнорирую.",
+            HELP_CMD,
+            msg.author,
+        )
+        return
+
+    mark_help_offered(chat_id)
 
     parts = HELP_MESSAGES_EN if is_foreign_chat(acc, chat_id) else HELP_MESSAGES
 

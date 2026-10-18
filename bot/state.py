@@ -164,20 +164,30 @@ def _write_help_offered(chats: set[str]) -> None:
         logger.exception("Не удалось сохранить список чатов в %s.", path)
 
 
-def mark_help_offered(chat_id: int | str) -> bool:
+def _loaded_help_offered() -> set[str]:
     global _help_offered
 
-    with _lock:
-        if _help_offered is None:
-            _help_offered = _read_help_offered()
+    if _help_offered is None:
+        _help_offered = _read_help_offered()
 
+    return _help_offered
+
+
+def is_help_offered(chat_id: int | str) -> bool:
+    with _lock:
+        return str(chat_id) in _loaded_help_offered()
+
+
+def mark_help_offered(chat_id: int | str) -> bool:
+    with _lock:
+        chats = _loaded_help_offered()
         key = str(chat_id)
 
-        if key in _help_offered:
+        if key in chats:
             return False
 
-        _help_offered.add(key)
-        _write_help_offered(_help_offered)
+        chats.add(key)
+        _write_help_offered(chats)
         return True
 
 

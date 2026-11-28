@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from email.message import Message
 from email.utils import parsedate_to_datetime, parseaddr
 
-from .config import CODE_MAX_AGE_SECONDS, MAIL_SCAN_LIMIT
+from .config import CODE_MAX_AGE_SECONDS, CODE_MAX_FUTURE_SECONDS, MAIL_SCAN_LIMIT
 
 logger = logging.getLogger(__name__)
 
@@ -65,14 +65,8 @@ def extract_code(text: str) -> str | None:
         match = re.search(pattern, text, re.MULTILINE)
 
         if match:
-            code = match.group(1)
-
-            logger.info(
-                "Steam Guard код найден: %s",
-                code,
-            )
-
-            return code
+            logger.info("Steam Guard код найден в письме.")
+            return match.group(1)
 
     return None
 
@@ -98,7 +92,7 @@ def is_fresh(message: Message) -> bool:
 
         logger.info("Возраст сообщения: %.0f секунд", age)
 
-        return age <= CODE_MAX_AGE_SECONDS
+        return -CODE_MAX_FUTURE_SECONDS <= age <= CODE_MAX_AGE_SECONDS
 
     except Exception:
         logger.exception("Не удалось обработать дату сообщения.")
@@ -108,10 +102,15 @@ def is_fresh(message: Message) -> bool:
 def fetch_message(
     mail: imaplib.IMAP4_SSL,
     message_id: bytes,
-) -> Message:
-    _, data = mail.fetch(message_id, "(RFC822)")
+) -> Message | None:
+    status, data = mail.fetch(message_id, "(RFC822)")
+    if status != "OK":
+        return None
 
-    return email.message_from_bytes(data[0][1])
+    for item in data or ():
+        if isinstance(item, tuple) and len(item) == 2 and isinstance(item[1], bytes):
+            return email.message_from_bytes(item[1])
+    return None
 
 
 def get_steam_guard_code(
@@ -135,7 +134,7 @@ def get_steam_guard_code(
         logger.error("Не удалось получить список писем")
         return None
 
-    message_ids = data[0].split()
+    message_ids = (data[0] or b"").split() if data else []
 
     if not message_ids:
         logger.warning(
@@ -149,9 +148,11 @@ def get_steam_guard_code(
             mail,
             message_id,
         )
+        if message is None:
+            continue
 
         sender = parseaddr(
-            message.get("From")
+            message.get("From", "")
         )[1].lower()
 
         if sender != "noreply@steampowered.com":

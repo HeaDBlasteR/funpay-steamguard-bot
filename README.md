@@ -107,15 +107,22 @@ are missing, the app falls back to plain text.
 ## Installation
 
 ```bash
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
+bash deploy/apply_funpayapi_patches.sh python
 ```
+
+Run these commands in the same virtual environment. The patch script requires
+Bash and GNU `patch` and can also be run from Git Bash on Windows. The patches
+update chat parsing in [FunPayAPI 1.1.0 by Woopertail](https://pypi.org/project/FunPayAPI/1.1.0/),
+published under [GPLv3](deploy/FunPayAPI-LICENSE.txt). The server setup applies
+them automatically.
 
 ## Configuration
 
 Create a `.env` file (copy `.env.example`) with your credentials:
 
 - `GOLDEN_KEY`, `GOLDEN_SEAL` — FunPay account cookies
-- `EMAIL_LOGIN`, `EMAIL_PASSWORD` — mailbox credentials
+- `EMAIL_LOGIN`, `EMAIL_PASSWORD` — mailbox credentials, required when no `maFile` is configured
 - `GUARD_MAFILE_PATH` — optional, path to a `maFile` (or to the folder holding it) for local code generation
 - `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` — optional, enables the Telegram panel and crash notifications
 

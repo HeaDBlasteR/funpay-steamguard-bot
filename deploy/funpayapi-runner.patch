@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Modifies FunPayAPI 1.1.0 by Woopertail to preserve new chat events.
+# Recorded on 2026-11-28. See FunPayAPI-LICENSE.txt.
+--- a/FunPayAPI/updater/runner.py
++++ b/FunPayAPI/updater/runner.py
+@@ -273,6 +273,7 @@
+                 messages = [i for i in messages if i.id > self.last_messages_ids[cid]]
+             if not messages:
+                 continue
++            last_message_id = messages[-1].id
+ 
+             # Отмечаем все сообщения, отправленные с помощью Account.send_message()
+             if self.by_bot_ids.get(cid):
+@@ -290,16 +291,20 @@
+                     del self.init_messages[cid]
+                     temp = []
+                     for i in reversed(messages):
+-                        if i.text[:250] == init_msg_text:
++                        if i.text is not None and i.text[:250] == init_msg_text:
+                             break
+                         temp.append(i)
++                    if not temp:
++                        chat = self.account.get_chat_by_id(cid)
++                        if chat is not None and chat.unread and chat.last_message_text == init_msg_text:
++                            temp.append(messages[-1])
+                     messages = list(reversed(temp))
+ 
+                 # Если данного чата не было при первом запросе, в результат добавляем только ласт сообщение истории.
+                 else:
+                     messages = messages[-1:]
+ 
+-            self.last_messages_ids[cid] = messages[-1].id  # Перезаписываем ID последнего сообщение
++            self.last_messages_ids[cid] = last_message_id  # Перезаписываем ID последнего сообщение
+             self.by_bot_ids[cid] = [i for i in self.by_bot_ids[cid] if i > self.last_messages_ids[cid]]  # чистим память
+ 
+             for msg in messages:

@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Modifies FunPayAPI 1.1.0 by Woopertail to recognize alternate chat markup.
+# Recorded on 2026-11-28. See FunPayAPI-LICENSE.txt.
+--- a/FunPayAPI/account.py
++++ b/FunPayAPI/account.py
+@@ -459,7 +459,7 @@
+             message_text = None
+         else:
+             image_link = None
+-            text_div = parser.find("div", {"class": "message-text"})
++            text_div = parser.find("div", {"class": ["message-text", "chat-msg-text"]})
+             if text_div:
+                 message_text = text_div.text.replace(self.__bot_character, "", 1)
+             else:
+@@ -1392,7 +1392,7 @@
+                 if author_id == 0:
+                     message_text = parser.find("div", {"class": "alert alert-with-icon alert-info"}).text.strip()
+                 else:
+-                    message_text = parser.find("div", {"class": "message-text"}).text
++                    message_text = parser.find("div", {"class": ["message-text", "chat-msg-text"]}).text
+ 
+             by_bot = False
+             if not image_link and message_text.startswith(self.__bot_character):

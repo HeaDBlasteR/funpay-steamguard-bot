@@ -1,5 +1,7 @@
 from bs4 import BeautifulSoup
 from FunPayAPI import enums
+from FunPayAPI.types import OrderStatuses
+from requests.exceptions import ConnectTimeout
 
 from .guard import get_local_code
 from .mail import get_steam_guard_code
@@ -23,6 +25,7 @@ from .config import (
     MAX_CODE_REQUEST_ATTEMPTS,
     CODE_REQUEST_DELAY,
     CODE_REQUEST_COOLDOWN_SECONDS,
+    CODE_SEND_RETRY_DELAYS,
     EMAIL_LOGIN,
     EMAIL_PASSWORD,
     IMAP_SERVER,
@@ -46,14 +49,29 @@ CHAT_PREVIEW_MESSAGE_ID = 0
 SYSTEM_AUTHOR_ID = 0
 
 _last_request_lock = threading.Lock()
-_last_request_time: dict[int | str, float] = {}
-_last_help_time: dict[int | str, float] = {}
+_last_request_time: dict[str, float] = {}
+_last_help_time: dict[str, float] = {}
+_active_code_chats: set[str] = set()
 
 
 def _connect_mail() -> imaplib.IMAP4_SSL:
     mail = imaplib.IMAP4_SSL(IMAP_SERVER, IMAP_PORT, timeout=MAIL_TIMEOUT)
-    mail.login(EMAIL_LOGIN, EMAIL_PASSWORD)
+    try:
+        mail.login(EMAIL_LOGIN, EMAIL_PASSWORD)
+    except Exception:
+        _close_mail(mail)
+        raise
     return mail
+
+
+def _close_mail(mail: imaplib.IMAP4_SSL) -> None:
+    try:
+        mail.logout()
+    except Exception:
+        try:
+            mail.shutdown()
+        except Exception:
+            pass
 
 
 def _is_chat_preview(msg) -> bool:
@@ -65,18 +83,19 @@ def _is_chat_preview(msg) -> bool:
 
 def _is_rate_limited(
     chat_id: int | str,
-    last_times: dict[int | str, float],
+    last_times: dict[str, float],
     cooldown: float,
 ) -> bool:
-    now = time.time()
+    now = time.monotonic()
+    chat_key = str(chat_id)
 
     with _last_request_lock:
-        last = last_times.get(chat_id, 0)
+        last = last_times.get(chat_key)
 
-        if now - last < cooldown:
+        if last is not None and now - last < cooldown:
             return True
 
-        last_times[chat_id] = now
+        last_times[chat_key] = now
         return False
 
 
@@ -173,14 +192,69 @@ def _send_help(acc, msg) -> None:
         _send(acc, chat_id, part)
 
 
-def _buyer_has_valid_order(acc, buyer_username: str) -> bool:
+def _buyer_has_valid_order(acc, buyer_username: str | None) -> bool:
+    if not buyer_username or not (buyer := buyer_username.strip()):
+        return False
+
     _, orders = acc.get_sells(
-        buyer=buyer_username,
+        buyer=buyer,
         include_paid=True,
         include_closed=True,
         include_refunded=False,
     )
-    return bool(orders)
+    buyer = buyer.casefold()
+    return any(
+        order.status in (OrderStatuses.PAID, OrderStatuses.CLOSED)
+        and (order.buyer_username or "").casefold() == buyer
+        for order in orders
+    )
+
+
+def _check_code_order(acc, buyer: str | None) -> bool:
+    try:
+        return _buyer_has_valid_order(acc, buyer)
+    except ConnectTimeout:
+        logger.warning(
+            "Таймаут подключения при проверке заказа %s, повторяю.", buyer
+        )
+        return _buyer_has_valid_order(acc, buyer)
+
+
+def _send_code_reply(acc, chat_id, code: str | None) -> None:
+    if code:
+        reply = (
+            f"🔑 Steam Guard: {code}\n"
+            "⭐Буду рад вашему отзыву <3"
+        )
+    else:
+        reply = (
+            "⚠️ Не удалось получить Steam Guard код за отведённое время. "
+            "Попробуйте отправить !code ещё раз."
+        )
+
+    acc.send_message(chat_id, reply)
+    if code:
+        logger.info("Steam Guard код отправлен в чат %s.", chat_id)
+    else:
+        logger.info("В чат %s отправлено сообщение о недоступности кода.", chat_id)
+
+
+def _deliver_code(acc, chat_id, code: str | None, is_local_code: bool) -> str | None:
+    for delay in (*CODE_SEND_RETRY_DELAYS, None):
+        try:
+            _send_code_reply(acc, chat_id, code)
+            return code
+        except ConnectTimeout:
+            if delay is None:
+                raise
+            logger.warning(
+                "Таймаут подключения при ответе в чат %s, повтор через %sс.",
+                chat_id,
+                delay,
+            )
+            time.sleep(delay)
+            if is_local_code:
+                code = get_local_code()
 
 
 def _reply_to_review(acc, order_id: str) -> None:
@@ -237,6 +311,8 @@ def _code_from_mail(acc, mail, chat_id) -> str | None:
             )
 
             try:
+                if mail is None:
+                    mail = _connect_mail()
                 code = get_steam_guard_code(mail)
 
             except (
@@ -249,6 +325,9 @@ def _code_from_mail(acc, mail, chat_id) -> str | None:
                     "IMAP-соединение оборвалось, переподключаюсь..."
                 )
 
+                if mail is not None:
+                    _close_mail(mail)
+                mail = None
                 try:
                     mail = _connect_mail()
                     code = get_steam_guard_code(mail)
@@ -278,10 +357,8 @@ def _code_from_mail(acc, mail, chat_id) -> str | None:
                 time.sleep(CODE_REQUEST_DELAY)
 
     finally:
-        try:
-            mail.logout()
-        except Exception:
-            pass
+        if mail is not None:
+            _close_mail(mail)
 
     return code
 
@@ -351,11 +428,8 @@ def handle_event(acc, event) -> None:
 
         return
 
-    if _is_rate_limited(
-        chat_id,
-        _last_request_time,
-        CODE_REQUEST_COOLDOWN_SECONDS,
-    ):
+    chat_key = str(chat_id)
+    if not _begin_code_request(chat_key):
         logger.info(
             "Повторный запрос от %s раньше чем через %s секунд, игнорирую.",
             buyer,
@@ -374,7 +448,28 @@ def handle_event(acc, event) -> None:
         return
 
     try:
-        has_valid_order = _buyer_has_valid_order(acc, buyer)
+        _issue_code(acc, chat_id, buyer)
+    finally:
+        with _last_request_lock:
+            _active_code_chats.discard(chat_key)
+
+
+def _begin_code_request(chat_key: str) -> bool:
+    with _last_request_lock:
+        now = time.monotonic()
+        last = _last_request_time.get(chat_key)
+        if chat_key in _active_code_chats or (
+            last is not None and now - last < CODE_REQUEST_COOLDOWN_SECONDS
+        ):
+            return False
+        _last_request_time[chat_key] = now
+        _active_code_chats.add(chat_key)
+        return True
+
+
+def _issue_code(acc, chat_id: int | str, buyer: str | None) -> None:
+    try:
+        has_valid_order = _check_code_order(acc, buyer)
     except Exception:
         logger.exception(
             "Не удалось проверить заказы покупателя %s.",
@@ -409,8 +504,9 @@ def handle_event(acc, event) -> None:
         return
 
     code = get_local_code()
+    is_local_code = code is not None
 
-    if code is None:
+    if code is None and EMAIL_LOGIN and EMAIL_PASSWORD:
         logger.info("Проверяю почту...")
 
         try:
@@ -431,26 +527,8 @@ def handle_event(acc, event) -> None:
 
         code = _code_from_mail(acc, mail, chat_id)
 
-    if code:
-        reply = (
-            f"🔑 Steam Guard: {code}\n"
-            "⭐Буду рад вашему отзыву <3"
-        )
-    else:
-        reply = (
-            "⚠️ Не удалось получить Steam Guard код за отведённое время. "
-            "Попробуйте отправить !code ещё раз."
-        )
-
     try:
-        acc.send_message(chat_id, reply)
-
-        logger.info(
-            "Отправлено в чат %s: %s",
-            chat_id,
-            reply,
-        )
-
+        code = _deliver_code(acc, chat_id, code, is_local_code)
         if code:
             notify_code_sent(buyer, code)
 

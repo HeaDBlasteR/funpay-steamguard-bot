@@ -1,4 +1,5 @@
 import logging
+import math
 
 from FunPayAPI import Account
 from FunPayAPI.types import LotShortcut
@@ -15,8 +16,8 @@ def load_lots(acc: Account) -> list[LotShortcut]:
 def parse_price(value: str) -> float:
     price = float(value.replace(",", ".").strip())
 
-    if price <= 0:
-        raise ValueError("price must be positive")
+    if not math.isfinite(price) or price <= 0:
+        raise ValueError("price must be finite and positive")
 
     return price
 

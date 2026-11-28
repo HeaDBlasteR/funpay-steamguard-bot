@@ -1,9 +1,12 @@
 import json
 import logging
+import math
+import os
 import threading
 
 from datetime import date, timedelta
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 from .config import (
     CONFIRM_REMINDER_FILE,
@@ -41,6 +44,27 @@ def _stats_path() -> Path:
     return DATA_DIR / STATS_FILE
 
 
+def _write_json(path: Path, value: object) -> None:
+    temporary_path = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent, delete=False
+        ) as temporary:
+            temporary_path = Path(temporary.name)
+            json.dump(value, temporary, ensure_ascii=False, indent=2, sort_keys=True)
+            temporary.flush()
+            os.fsync(temporary.fileno())
+        temporary_path.replace(path)
+    except Exception:
+        logger.exception("Не удалось сохранить состояние в %s.", path)
+        if temporary_path is not None:
+            try:
+                temporary_path.unlink(missing_ok=True)
+            except OSError:
+                logger.warning("Не удалось удалить временный файл %s.", temporary_path)
+
+
 def _read_history() -> dict[str, dict[str, int]]:
     path = _stats_path()
 
@@ -56,24 +80,17 @@ def _read_history() -> dict[str, dict[str, int]]:
     if not isinstance(raw, dict):
         return {}
 
-    return {
-        day: {key: int(counters.get(key, 0)) for key in STATS_KEYS}
-        for day, counters in raw.items()
-        if isinstance(day, str) and isinstance(counters, dict)
-    }
-
-
-def _write_history(history: dict[str, dict[str, int]]) -> None:
-    path = _stats_path()
-
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            json.dumps(history, ensure_ascii=False, indent=2, sort_keys=True),
-            encoding="utf-8",
-        )
-    except Exception:
-        logger.exception("Не удалось сохранить статистику в %s.", path)
+    history = {}
+    for day, counters in raw.items():
+        if not isinstance(counters, dict):
+            continue
+        history[day] = dict.fromkeys(STATS_KEYS, 0)
+        for key in STATS_KEYS:
+            try:
+                history[day][key] = max(0, int(counters.get(key, 0)))
+            except (ValueError, TypeError, OverflowError):
+                continue
+    return history
 
 
 def _loaded_history() -> dict[str, dict[str, int]]:
@@ -106,7 +123,7 @@ def record(key: str) -> None:
         counters[key] = counters.get(key, 0) + 1
 
         _prune(history)
-        _write_history(history)
+        _write_json(_stats_path(), history)
 
 
 def snapshot(days: int = 1) -> dict[str, int]:
@@ -151,19 +168,6 @@ def _read_help_offered() -> set[str]:
     return {str(chat_id) for chat_id in raw}
 
 
-def _write_help_offered(chats: set[str]) -> None:
-    path = _help_offered_path()
-
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            json.dumps(sorted(chats), ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
-    except Exception:
-        logger.exception("Не удалось сохранить список чатов в %s.", path)
-
-
 def _loaded_help_offered() -> set[str]:
     global _help_offered
 
@@ -187,7 +191,7 @@ def mark_help_offered(chat_id: int | str) -> bool:
             return False
 
         chats.add(key)
-        _write_help_offered(chats)
+        _write_json(_help_offered_path(), sorted(chats))
         return True
 
 
@@ -210,29 +214,18 @@ def _read_confirm_reminders() -> dict[str, dict[str, float]]:
     if not isinstance(raw, dict):
         return {}
 
-    return {
-        order_id: {
-            "chat_id": int(record["chat_id"]),
-            "reminded_at": float(record["reminded_at"]),
-        }
-        for order_id, record in raw.items()
-        if isinstance(record, dict)
-        and "chat_id" in record
-        and "reminded_at" in record
-    }
-
-
-def _write_confirm_reminders(reminders: dict[str, dict[str, float]]) -> None:
-    path = _confirm_reminders_path()
-
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            json.dumps(reminders, ensure_ascii=False, indent=2, sort_keys=True),
-            encoding="utf-8",
-        )
-    except Exception:
-        logger.exception("Не удалось сохранить напоминания в %s.", path)
+    reminders = {}
+    for order_id, record in raw.items():
+        if not isinstance(record, dict):
+            continue
+        try:
+            chat_id = int(record["chat_id"])
+            reminded_at = float(record["reminded_at"])
+        except (KeyError, ValueError, TypeError, OverflowError):
+            continue
+        if math.isfinite(reminded_at):
+            reminders[order_id] = {"chat_id": chat_id, "reminded_at": reminded_at}
+    return reminders
 
 
 def _loaded_confirm_reminders() -> dict[str, dict[str, float]]:
@@ -258,7 +251,7 @@ def save_confirm_reminder(
     with _lock:
         reminders = _loaded_confirm_reminders()
         reminders[order_id] = {"chat_id": chat_id, "reminded_at": reminded_at}
-        _write_confirm_reminders(reminders)
+        _write_json(_confirm_reminders_path(), reminders)
 
 
 def keep_confirm_reminders(order_ids: set[str]) -> None:
@@ -272,4 +265,4 @@ def keep_confirm_reminders(order_ids: set[str]) -> None:
         for order_id in stale:
             del reminders[order_id]
 
-        _write_confirm_reminders(reminders)
+        _write_json(_confirm_reminders_path(), reminders)

@@ -55,9 +55,13 @@ def _call(method: str, payload: dict, timeout: int) -> dict | None:
             timeout=timeout,
         )
         response.raise_for_status()
-        return response.json()
-    except Exception:
-        logger.exception("Ошибка запроса %s к Telegram.", method)
+        data = response.json()
+        if isinstance(data, dict):
+            return data
+        logger.warning("Telegram вернул неожиданный ответ на %s.", method)
+        return None
+    except Exception as error:
+        logger.warning("Ошибка запроса %s к Telegram (%s).", method, type(error).__name__)
         return None
 
 
@@ -70,10 +74,7 @@ def send(text: str) -> int | None:
         return None
 
     if _is_muted(text):
-        logger.info(
-            "Сообщение в чёрном списке, не отправляю: %s",
-            text.replace("\n", " | "),
-        )
+        logger.info("Сообщение в чёрном списке, не отправляю.")
         return None
 
     data = _call(
@@ -85,17 +86,13 @@ def send(text: str) -> int | None:
         TELEGRAM_API_TIMEOUT,
     )
 
-    if not data or not data.get("ok"):
-        logger.warning("Сообщение в Telegram не отправлено: %r", text)
+    result = data.get("result") if data and data.get("ok") else None
+    message_id = result.get("message_id") if isinstance(result, dict) else None
+    if not isinstance(message_id, int):
+        logger.warning("Telegram не подтвердил отправку сообщения.")
         return None
 
-    message_id = data["result"]["message_id"]
-
-    logger.info(
-        "В Telegram отправлено (message_id=%s): %s",
-        message_id,
-        text.replace("\n", " | "),
-    )
+    logger.info("В Telegram отправлено (message_id=%s).", message_id)
 
     return message_id
 
@@ -243,7 +240,7 @@ def _reply_to_buyer(acc: Account, chat_id: int, text: str) -> None:
     try:
         acc.send_message(chat_id, text)
         send("✅ Отправлено покупателю.")
-        logger.info("Из Telegram отправлено в чат %s: %s", chat_id, text)
+        logger.info("Из Telegram отправлено в чат %s.", chat_id)
     except Exception:
         logger.exception("Не удалось отправить сообщение в чат %s.", chat_id)
         send("⚠️ Не удалось отправить сообщение покупателю.")
@@ -271,7 +268,7 @@ def handle_update(acc: Account, update: dict) -> None:
     try:
         send(_handle_command(acc, text))
     except Exception:
-        logger.exception("Ошибка выполнения команды %r.", text)
+        logger.exception("Ошибка выполнения команды Telegram.")
         send("⚠️ Команда не выполнена, подробности в логах.")
 
 
@@ -282,10 +279,13 @@ def _skip_backlog() -> int | None:
         TELEGRAM_API_TIMEOUT,
     )
 
-    if not data or not data.get("ok") or not data.get("result"):
+    updates = data.get("result") if data and data.get("ok") else None
+    if not isinstance(updates, list) or not updates:
         return None
 
-    return data["result"][-1]["update_id"] + 1
+    last_update = updates[-1]
+    update_id = last_update.get("update_id") if isinstance(last_update, dict) else None
+    return update_id + 1 if isinstance(update_id, int) else None
 
 
 def telegram_loop(acc: Account) -> None:
@@ -312,12 +312,16 @@ def telegram_loop(acc: Account) -> None:
             TELEGRAM_POLL_TIMEOUT + TELEGRAM_API_TIMEOUT,
         )
 
-        if not data or not data.get("ok"):
+        updates = data.get("result") if data and data.get("ok") else None
+        if not isinstance(updates, list):
             time.sleep(TELEGRAM_POLL_ERROR_DELAY)
             continue
 
-        for update in data["result"]:
-            offset = update["update_id"] + 1
+        for update in updates:
+            update_id = update.get("update_id") if isinstance(update, dict) else None
+            if not isinstance(update_id, int):
+                continue
+            offset = update_id + 1
 
             try:
                 handle_update(acc, update)

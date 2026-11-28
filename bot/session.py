@@ -1,4 +1,5 @@
 import logging
+import threading
 from pathlib import Path
 
 from dotenv import set_key
@@ -28,14 +29,17 @@ def refresh_session(acc: Account) -> bool:
 
 def enable_golden_seal_auto_refresh(acc: Account) -> None:
     original_method = acc.method
+    seal_lock = threading.Lock()
 
     def method_with_seal_refresh(*args, **kwargs):
         response = original_method(*args, **kwargs)
         new_seal = response.cookies.get("golden_seal")
-        if new_seal and new_seal != acc.golden_seal:
-            logger.info("Получен новый GOLDEN_SEAL от FunPay, обновляю...")
-            acc.golden_seal = new_seal
-            _persist_golden_seal(new_seal)
+        if new_seal:
+            with seal_lock:
+                if new_seal != acc.golden_seal:
+                    logger.info("Получен новый GOLDEN_SEAL от FunPay, обновляю...")
+                    acc.golden_seal = new_seal
+                    _persist_golden_seal(new_seal)
         return response
 
     acc.method = method_with_seal_refresh

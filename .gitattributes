@@ -1,0 +1,2 @@
+deploy/*.sh text eol=lf
+deploy/*.patch text eol=lf

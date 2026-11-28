@@ -7,6 +7,8 @@ from FunPayAPI import Account, Runner
 from .config import (
     GOLDEN_KEY,
     GOLDEN_SEAL,
+    FUNPAY_LOGIN_TIMEOUT,
+    FUNPAY_REQUEST_TIMEOUT,
     RESTART_DELAY_SECONDS,
     EVENT_HANDLER_MAX_WORKERS,
     validate_config,
@@ -26,9 +28,11 @@ _event_handler_semaphore = threading.Semaphore(EVENT_HANDLER_MAX_WORKERS)
 
 
 def create_account() -> Account:
-    acc = Account(GOLDEN_KEY, GOLDEN_SEAL, requests_timeout=20)
+    acc = Account(GOLDEN_KEY, GOLDEN_SEAL, requests_timeout=FUNPAY_LOGIN_TIMEOUT)
     enable_golden_seal_auto_refresh(acc)
-    return acc.get()
+    acc.get()
+    acc.requests_timeout = FUNPAY_REQUEST_TIMEOUT
+    return acc
 
 
 def _handle_event_safely(acc: Account, event) -> None:
@@ -83,11 +87,15 @@ def main() -> None:
             logger.info("Раннер запущен, слушаем события...")
             for event in runner.listen(requests_delay=30):
                 _event_handler_semaphore.acquire()
-                threading.Thread(
-                    target=_handle_event_safely,
-                    args=(acc, event),
-                    daemon=True,
-                ).start()
+                try:
+                    threading.Thread(
+                        target=_handle_event_safely,
+                        args=(acc, event),
+                        daemon=True,
+                    ).start()
+                except Exception:
+                    _event_handler_semaphore.release()
+                    raise
 
         except KeyboardInterrupt:
             logger.info("Бот остановлен вручную.")

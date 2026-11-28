@@ -29,7 +29,7 @@ INSTALL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 echo "==> Installing system packages"
 apt-get update
 apt-get install -y --no-install-recommends \
-    python3 python3-venv python3-pip \
+    python3 python3-venv python3-pip patch \
     ufw chrony unattended-upgrades
 
 echo "==> Creating service user '${SERVICE_USER}' (if missing)"
@@ -44,6 +44,9 @@ echo "==> Creating virtualenv and installing dependencies"
 sudo -u "${SERVICE_USER}" python3 -m venv "${INSTALL_DIR}/.venv"
 sudo -u "${SERVICE_USER}" "${INSTALL_DIR}/.venv/bin/pip" install --upgrade pip
 sudo -u "${SERVICE_USER}" "${INSTALL_DIR}/.venv/bin/pip" install -r "${INSTALL_DIR}/requirements.txt"
+
+sudo -u "${SERVICE_USER}" bash "${INSTALL_DIR}/deploy/apply_funpayapi_patches.sh" \
+    "${INSTALL_DIR}/.venv/bin/python"
 
 if [[ ! -f "${INSTALL_DIR}/.env" ]]; then
     echo "==> Creating .env from .env.example (fill in real values before starting the service!)"
